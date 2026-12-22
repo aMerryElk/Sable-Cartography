@@ -1,5 +1,5 @@
 {
-	description = "Development environment for Aero Cartography (NeoForge 1.21.1)";
+	description = "Development environment for Sable Cartography (NeoForge 1.21.1)";
 
 	inputs = {
 		nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -40,7 +40,7 @@
 				in
 				{
 					default = pkgs.mkShell {
-						name = "aero-cartography-neoforge-dev";
+						name = "sable-cartography-neoforge-dev";
 
 						packages = [
 							jdk

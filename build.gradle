@@ -164,6 +164,9 @@ tasks.withType(ProcessResources).configureEach {
     filesMatching(['META-INF/neoforge.mods.toml']) {
         expand replaceProperties
     }
+    from(rootProject.file('images/icon.png')) {
+        into "assets/${project.mod_id}"
+    }
 }
 
 tasks.withType(JavaCompile).configureEach {

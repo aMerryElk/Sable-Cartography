@@ -9,6 +9,8 @@ displayName="${mod_name}"
 authors="${mod_authors}"
 description='''${mod_description}'''
 displayTest="IGNORE_ALL_VERSION"
+logoFile="assets/${mod_id}/icon.png"
+logoBlur=false
 
 [[mixins]]
 config="aerocartography.mixins.json"
