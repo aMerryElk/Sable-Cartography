@@ -1,0 +1,195 @@
+name: Release & Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (build and validate without uploading to Modrinth/CurseForge)
+        type: boolean
+        default: true
+      targets:
+        description: Publishing targets
+        type: choice
+        default: both
+        options:
+          - both
+          - modrinth
+          - curseforge
+      release_type:
+        description: Release channel (auto detects from mod_version / prerelease flag)
+        type: choice
+        default: auto
+        options:
+          - auto
+          - STABLE
+          - BETA
+          - ALPHA
+      changelog:
+        description: Optional changelog override (defaults to GitHub Release notes or CHANGELOG.md)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata and validate configuration
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          MODRINTH_PROJECT_ID: ${{ vars.MODRINTH_PROJECT_ID }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          prop_value() {
+            grep -E "^${1}=" gradle.properties | head -n1 | cut -d= -f2- | tr -d '\r' | xargs || true
+          }
+
+          MOD_VERSION="$(prop_value mod_version)"
+          PROP_MR_ID="$(prop_value modrinth_project_id)"
+          PROP_CF_ID="$(prop_value curseforge_project_id)"
+
+          if [[ -z "$MOD_VERSION" ]]; then
+            echo "::error::mod_version is missing or empty in gradle.properties"
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            TAG_VERSION="${RELEASE_TAG#v}"
+            if [[ "$TAG_VERSION" != "$MOD_VERSION" ]]; then
+              echo "::error::Release tag '${RELEASE_TAG}' (version '${TAG_VERSION}') does not match mod_version '${MOD_VERSION}' in gradle.properties."
+              exit 1
+            fi
+            DRY_RUN="false"
+            TARGETS="both"
+            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
+              if [[ "${MOD_VERSION,,}" == *"-alpha"* ]]; then
+                RELEASE_TYPE="ALPHA"
+              else
+                RELEASE_TYPE="BETA"
+              fi
+            else
+              RELEASE_TYPE="auto"
+            fi
+            CHANGELOG_TEXT="$RELEASE_BODY"
+          else
+            DRY_RUN="${INPUT_DRY_RUN:-true}"
+            TARGETS="${INPUT_TARGETS:-both}"
+            RELEASE_TYPE="${INPUT_RELEASE_TYPE:-auto}"
+            CHANGELOG_TEXT="${INPUT_CHANGELOG:-}"
+          fi
+
+          if [[ "$DRY_RUN" != "true" ]]; then
+            MISSING=0
+            if [[ "$TARGETS" == "both" || "$TARGETS" == "modrinth" ]]; then
+              if [[ -z "${MODRINTH_TOKEN:-}" ]]; then
+                echo "::error::Missing repository secret MODRINTH_TOKEN."
+                MISSING=1
+              fi
+              if [[ -z "${MODRINTH_PROJECT_ID:-}" && -z "$PROP_MR_ID" ]]; then
+                echo "::error::Missing Modrinth project ID. Set modrinth_project_id in gradle.properties or repository variable MODRINTH_PROJECT_ID."
+                MISSING=1
+              fi
+            fi
+            if [[ "$TARGETS" == "both" || "$TARGETS" == "curseforge" ]]; then
+              if [[ -z "${CURSEFORGE_TOKEN:-}" ]]; then
+                echo "::error::Missing repository secret CURSEFORGE_TOKEN."
+                MISSING=1
+              fi
+              if [[ -z "${CURSEFORGE_PROJECT_ID:-}" && -z "$PROP_CF_ID" ]]; then
+                echo "::error::Missing CurseForge project ID. Set curseforge_project_id in gradle.properties or repository variable CURSEFORGE_PROJECT_ID."
+                MISSING=1
+              fi
+            fi
+            if [[ "$MISSING" -ne 0 ]]; then
+              exit 1
+            fi
+          fi
+
+          case "$TARGETS" in
+            both) GRADLE_TASK="publishMods" ;;
+            modrinth) GRADLE_TASK="publishModrinth" ;;
+            curseforge) GRADLE_TASK="publishCurseforge" ;;
+            *)
+              echo "::error::Invalid targets value: $TARGETS"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "dry_run=${DRY_RUN}"
+            echo "targets=${TARGETS}"
+            echo "release_type=${RELEASE_TYPE}"
+            echo "gradle_task=${GRADLE_TASK}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ -n "$CHANGELOG_TEXT" ]]; then
+            DELIMITER="CHANGELOG_EOF_${RANDOM}_${RANDOM}"
+            {
+              echo "RELEASE_CHANGELOG<<${DELIMITER}"
+              printf '%s\n' "$CHANGELOG_TEXT"
+              echo "${DELIMITER}"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check formatting, run tests, and build mod JAR
+        run: ./gradlew check build --no-daemon
+
+      - name: Upload mod JAR to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" build/libs/*.jar --clobber
+
+      - name: Publish to Modrinth and/or CurseForge
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          MODRINTH_PROJECT_ID: ${{ vars.MODRINTH_PROJECT_ID }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          PUBLISH_DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+        run: ./gradlew "${{ steps.meta.outputs.gradle_task }}" --no-daemon
+
+      - name: Upload dry-run artifacts
+        if: steps.meta.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-dry-run
+          path: |
+            build/libs/*.jar
+            build/publishMods/
+          retention-days: 7

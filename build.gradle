@@ -1,0 +1,256 @@
+plugins {
+    id 'java-library'
+    id 'checkstyle'
+    id 'net.neoforged.moddev' version '2.0.148'
+    id 'me.modmuss50.mod-publish-plugin' version '2.2.1'
+}
+
+version = project.mod_version
+group = project.mod_group_id
+
+base {
+    archivesName = "${project.mod_id}-${project.minecraft_version}"
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    maven {
+        name = "BlameJared Maven"
+        url = "https://maven.blamejared.com"
+    }
+    maven {
+        name = "JourneyMap Public"
+        url = "https://jm.gserv.me/repository/maven-public/"
+    }
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "RyanHCode Maven"
+                url = "https://maven.ryanhcode.dev/releases"
+            }
+        }
+        filter {
+            includeGroup "dev.ryanhcode.sable"
+            includeGroup "dev.ryanhcode.sable-companion"
+        }
+    }
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "Modrinth Maven"
+                url = "https://api.modrinth.com/maven"
+            }
+        }
+        filter {
+            includeGroup "maven.modrinth"
+        }
+    }
+    maven { url = "https://maven.createmod.net" }
+    maven { url = "https://maven.ithundxr.dev/snapshots" }
+    maven { url = "https://mvn.devos.one/snapshots" }
+    mavenCentral()
+}
+
+def withAeronautics = project.hasProperty('withAeronautics')
+
+configurations {
+    aeronauticsBundle
+}
+
+dependencies {
+    if (withAeronautics) {
+        aeronauticsBundle "maven.modrinth:create-aeronautics:${project.aeronautics_modrinth_version}"
+    }
+}
+
+def extractedAeronauticsDir = file("${layout.buildDirectory.asFile.get()}/extracted-aeronautics")
+if (withAeronautics) {
+    if (!extractedAeronauticsDir.exists()) {
+        extractedAeronauticsDir.mkdirs()
+    }
+    def existing = extractedAeronauticsDir.listFiles()?.findAll { it.name.endsWith('.jar') } ?: []
+    if (existing.isEmpty()) {
+        configurations.aeronauticsBundle.resolve().each { bundleJar ->
+            ant.unzip(src: bundleJar, dest: extractedAeronauticsDir) {
+                patternset {
+                    include(name: "META-INF/jarjar/*.jar")
+                }
+                mapper(type: "flatten")
+            }
+        }
+    }
+}
+
+neoForge {
+    version = project.neoforge_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            if (org.gradle.internal.os.OperatingSystem.current().isLinux()) {
+                def extraPaths = []
+                def currentLd = System.getenv("LD_LIBRARY_PATH") ?: ""
+                if (currentLd) {
+                    extraPaths.add(currentLd)
+                }
+                if (new File("/run/opengl-driver/lib").exists()) {
+                    extraPaths.add("/run/opengl-driver/lib")
+                }
+                if (!extraPaths.isEmpty()) {
+                    environment("LD_LIBRARY_PATH", extraPaths.join(":"))
+                }
+            }
+        }
+    }
+
+    mods {
+        "${project.mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+sourceSets {
+    test {
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+dependencies {
+    // JourneyMap API v2 + mod classes (for Minimap Options UI integration)
+    compileOnly "info.journeymap:journeymap-api-neoforge:${project.journeymap_api_version}"
+    testRuntimeOnly "info.journeymap:journeymap-api-neoforge:${project.journeymap_api_version}"
+    implementation "maven.modrinth:journeymap:${project.journeymap_modrinth_version}"
+
+    // Sable
+    implementation "dev.ryanhcode.sable:sable-neoforge-${project.minecraft_version}:${project.sable_version}"
+    compileOnly "dev.ryanhcode.sable-companion:sable-companion-common-${project.minecraft_version}:${project.sable_companion_version}"
+
+    if (withAeronautics) {
+        runtimeOnly "com.simibubi.create:create-${project.minecraft_version}:${project.create_version}"
+        runtimeOnly "com.tterrag.registrate:Registrate:${project.registrate_version}"
+        runtimeOnly "net.createmod.ponder:ponder-neoforge:${project.ponder_version}"
+        runtimeOnly "dev.engine-room.flywheel:flywheel-neoforge-${project.minecraft_version}:${project.flywheel_version}"
+        runtimeOnly fileTree(dir: extractedAeronauticsDir, include: "*.jar")
+    }
+
+    // testing
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+tasks.withType(ProcessResources).configureEach {
+    var replaceProperties = [
+        minecraft_version       : project.minecraft_version,
+        minecraft_version_range : project.minecraft_version_range,
+        neoforge_version        : project.neoforge_version,
+        neoforge_version_range  : project.neoforge_version_range,
+        loader_version_range    : project.loader_version_range,
+        mod_id                  : project.mod_id,
+        mod_name                : project.mod_name,
+        mod_license             : project.mod_license,
+        mod_version             : project.mod_version,
+        mod_authors             : project.mod_authors,
+        mod_description         : project.mod_description
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/neoforge.mods.toml']) {
+        expand replaceProperties
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events "passed", "skipped", "failed"
+        exceptionFormat "full"
+    }
+}
+
+checkstyle {
+    toolVersion = '10.21.2'
+    configFile = file('config/checkstyle/checkstyle.xml')
+    maxWarnings = 0
+    ignoreFailures = false
+}
+
+def supportedMcVersions = project.supported_minecraft_versions
+    .toString()
+    .split(',')
+    .collect { it.trim() }
+    .findAll { !it.isEmpty() }
+
+def resolvedDryRun = providers.gradleProperty("publishDryRun").map { it.toBoolean() }
+    .orElse(providers.environmentVariable("PUBLISH_DRY_RUN").map { it.toBoolean() })
+    .orElse(false)
+
+def resolvedChangelog = providers.environmentVariable("RELEASE_CHANGELOG")
+    .map { it.trim() }
+    .filter { !it.isEmpty() }
+    .orElse(provider {
+        def changelogFile = rootProject.file("CHANGELOG.md")
+        changelogFile.exists() ? changelogFile.getText("UTF-8").trim() : "Release ${project.mod_version}"
+    })
+
+def modrinthProjectId = providers.environmentVariable("MODRINTH_PROJECT_ID")
+    .map { it.trim() }
+    .filter { !it.isEmpty() }
+    .orElse(providers.gradleProperty("modrinth_project_id").map { it.trim() }.filter { !it.isEmpty() })
+
+def curseforgeProjectId = providers.environmentVariable("CURSEFORGE_PROJECT_ID")
+    .map { it.trim() }
+    .filter { !it.isEmpty() }
+    .orElse(providers.gradleProperty("curseforge_project_id").map { it.trim() }.filter { !it.isEmpty() })
+
+publishMods {
+    file = tasks.jar.archiveFile
+    displayName = "${project.mod_name} ${project.mod_version} (NeoForge ${project.minecraft_version})"
+    version = "${project.mod_version}+${project.minecraft_version}-neoforge"
+    changelog = resolvedChangelog
+    type = {
+        def explicit = (providers.gradleProperty("releaseType").orNull
+            ?: providers.environmentVariable("RELEASE_TYPE").orNull
+            ?: "").trim().toUpperCase(Locale.ROOT)
+        if (explicit == "ALPHA") return ALPHA
+        if (explicit == "BETA") return BETA
+        if (explicit == "STABLE") return STABLE
+
+        def ver = project.mod_version.toString().toLowerCase(Locale.ROOT)
+        if (ver.contains("-alpha")) return ALPHA
+        if (ver.contains("-beta") || ver.contains("-rc")) return BETA
+        return STABLE
+    }()
+    modLoaders.add("neoforge")
+    dryRun = resolvedDryRun
+
+    modrinth {
+        accessToken = providers.environmentVariable("MODRINTH_TOKEN")
+        projectId = modrinthProjectId.orElse(resolvedDryRun.map { it ? "DRY_RUN_MODRINTH_ID" : "" }.filter { !it.isEmpty() })
+        minecraftVersions.addAll(supportedMcVersions)
+        requires("journeymap")
+        requires("sable")
+        optional("create-aeronautics")
+    }
+
+    curseforge {
+        accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
+        projectId = curseforgeProjectId.orElse(resolvedDryRun.map { it ? "000000" : "" }.filter { !it.isEmpty() })
+        minecraftVersions.addAll(supportedMcVersions)
+        javaVersions.add(JavaVersion.VERSION_21)
+        client = true
+        server = false
+        requires("journeymap", "sable")
+        optional("create-aeronautics")
+    }
+}
